@@ -67,8 +67,8 @@ core.register_tool("hitboxes_lib:hitbox_visualizer_tool", {
 		local target_rot
 		if target:is_player() then
 			-- For players, use yaw only
-			local look = target:get_look_dir()
-			target_rot = {x=0, y=look.y, z=0}
+			local look = target:get_look_horizontal()
+			target_rot = {x=0, y=look, z=0}
 		else
 			target_rot = target:get_rotation()
 		end

@@ -70,7 +70,7 @@ local function get_aabb_from_vertices(vertices)
 	}
 end
 
--- Helper function for ray-box intersection
+-- Helper function for ray-box intersection (AABB only, used for quick broadphase)
 local function ray_intersects_aabb(ray_origin, ray_dir, aabb, debug_name)
 	-- Handle zero or near-zero direction components
 	if math.abs(ray_dir.x) < 0.000001 then ray_dir.x = 0.000001 end
@@ -183,6 +183,182 @@ local function ray_intersects_aabb(ray_origin, ray_dir, aabb, debug_name)
 	end
 	
 	return true, tmin, hit_axis
+end
+
+-- Helper function to test if a point is inside an OBB (oriented bounding box)
+-- Uses the original unrotated box vertices to determine bounds
+local function point_inside_obb(point, box_center, box_half_extents)
+	-- Check if point is within the box bounds in local coordinates
+	local dx = math.abs(point.x - box_center.x)
+	local dy = math.abs(point.y - box_center.y)
+	local dz = math.abs(point.z - box_center.z)
+	
+	return dx <= box_half_extents.x and 
+	       dy <= box_half_extents.y and 
+	       dz <= box_half_extents.z
+end
+
+-- Helper function for ray-OBB (Oriented Bounding Box) intersection
+-- This tests the ray against the actual rotated box, not its axis-aligned bounding box
+-- Returns: intersects (bool), distance (number), hit_axis (string), hit_pos_local (vector)
+local function ray_intersects_obb(ray_origin, ray_dir, vertices, original_vertices, box_position, box_yaw, debug_name)
+	if verbose > 3 and debug_name then
+		print(string.format("[hitboxes_lib]       Ray-OBB test for '%s':", debug_name))
+	end
+	
+	-- Define the 6 faces of the box using vertex indices (counter-clockwise winding)
+	-- Bottom face (y_min): vertices 1,2,3,4
+	-- Top face (y_max): vertices 5,6,7,8
+	-- Front face (z_min): vertices 1,2,6,5
+	-- Back face (z_max): vertices 4,3,7,8
+	-- Left face (x_min): vertices 1,4,8,5
+	-- Right face (x_max): vertices 2,3,7,6
+	local faces = {
+		{name = "y-", indices = {1, 2, 3, 4}},  -- bottom
+		{name = "y+", indices = {5, 6, 7, 8}},  -- top
+		{name = "z-", indices = {1, 2, 6, 5}},  -- front
+		{name = "z+", indices = {4, 3, 7, 8}},  -- back
+		{name = "x-", indices = {1, 4, 8, 5}},  -- left
+		{name = "x+", indices = {2, 3, 7, 6}},  -- right
+	}
+	
+	local closest_hit = nil
+	local closest_distance = math.huge
+	local closest_axis = nil
+	local closest_hit_local = nil
+	
+	for _, face in ipairs(faces) do
+		-- Get three vertices to define the plane (we use first 3 of the 4 vertices)
+		local v1 = vertices[face.indices[1]]
+		local v2 = vertices[face.indices[2]]
+		local v3 = vertices[face.indices[3]]
+		
+		-- Calculate plane normal using cross product
+		local edge1 = {x = v2.x - v1.x, y = v2.y - v1.y, z = v2.z - v1.z}
+		local edge2 = {x = v3.x - v1.x, y = v3.y - v1.y, z = v3.z - v1.z}
+		
+		-- Normal = edge1 × edge2
+		local normal = {
+			x = edge1.y * edge2.z - edge1.z * edge2.y,
+			y = edge1.z * edge2.x - edge1.x * edge2.z,
+			z = edge1.x * edge2.y - edge1.y * edge2.x
+		}
+		
+		-- Normalize the normal vector
+		local normal_length = math.sqrt(normal.x^2 + normal.y^2 + normal.z^2)
+		if normal_length < 0.000001 then
+			-- Degenerate face, skip
+			goto continue
+		end
+		normal.x = normal.x / normal_length
+		normal.y = normal.y / normal_length
+		normal.z = normal.z / normal_length
+		
+		-- Calculate plane constant d (plane equation: normal·P + d = 0)
+		local d = -(normal.x * v1.x + normal.y * v1.y + normal.z * v1.z)
+		
+		-- Calculate denominator (normal · ray_dir)
+		local denom = normal.x * ray_dir.x + normal.y * ray_dir.y + normal.z * ray_dir.z
+		
+		-- Check if ray is parallel to plane
+		if math.abs(denom) < 0.000001 then
+			goto continue
+		end
+		
+		-- Calculate t (distance along ray to plane intersection)
+		local t = -(normal.x * ray_origin.x + normal.y * ray_origin.y + normal.z * ray_origin.z + d) / denom
+		
+		-- Skip if intersection is behind ray origin
+		if t < 0 then
+			goto continue
+		end
+		
+		-- Calculate intersection point
+		local hit_point = {
+			x = ray_origin.x + ray_dir.x * t,
+			y = ray_origin.y + ray_dir.y * t,
+			z = ray_origin.z + ray_dir.z * t
+		}
+		
+		-- Check if hit point is inside the face quadrilateral
+		-- Use the 4 vertices of the face
+		local face_verts = {
+			vertices[face.indices[1]],
+			vertices[face.indices[2]],
+			vertices[face.indices[3]],
+			vertices[face.indices[4]]
+		}
+		
+		-- Point-in-quadrilateral test using cross products
+		-- For each edge, check if point is on the correct side
+		local inside = true
+		for i = 1, 4 do
+			local v_curr = face_verts[i]
+			local v_next = face_verts[(i % 4) + 1]
+			
+			-- Edge vector
+			local edge = {x = v_next.x - v_curr.x, y = v_next.y - v_curr.y, z = v_next.z - v_curr.z}
+			-- Vector from current vertex to hit point
+			local to_point = {x = hit_point.x - v_curr.x, y = hit_point.y - v_curr.y, z = hit_point.z - v_curr.z}
+			
+			-- Cross product: edge × to_point
+			local cross = {
+				x = edge.y * to_point.z - edge.z * to_point.y,
+				y = edge.z * to_point.x - edge.x * to_point.z,
+				z = edge.x * to_point.y - edge.y * to_point.x
+			}
+			
+			-- Dot product with face normal (should be positive if inside)
+			local dot = cross.x * normal.x + cross.y * normal.y + cross.z * normal.z
+			
+			if dot < -0.000001 then
+				inside = false
+				break
+			end
+		end
+		
+		if inside and t < closest_distance then
+			closest_distance = t
+			closest_hit = hit_point
+			closest_axis = face.name
+			
+			-- Calculate hit position in local (unrotated) coordinates
+			local hit_pos_translated = {
+				x = hit_point.x - box_position.x,
+				y = hit_point.y - box_position.y,
+				z = hit_point.z - box_position.z
+			}
+			
+			-- Apply reverse rotation
+			local cos_yaw = math.cos(-box_yaw)
+			local sin_yaw = math.sin(-box_yaw)
+			closest_hit_local = {
+				x = hit_pos_translated.x * cos_yaw - hit_pos_translated.z * sin_yaw,
+				y = hit_pos_translated.y,
+				z = hit_pos_translated.x * sin_yaw + hit_pos_translated.z * cos_yaw
+			}
+			
+			if verbose > 3 and debug_name then
+				print(string.format("[hitboxes_lib]         Face %s: HIT at t=%.4f, local=(%.2f,%.2f,%.2f)", 
+					face.name, t, closest_hit_local.x, closest_hit_local.y, closest_hit_local.z))
+			end
+		end
+		
+		::continue::
+	end
+	
+	if closest_hit then
+		if verbose > 3 and debug_name then
+			print(string.format("[hitboxes_lib]         OBB SUCCESS: Hit at t=%.4f on axis %s", closest_distance, closest_axis))
+		end
+		return true, closest_distance, closest_axis, closest_hit_local, closest_hit
+	end
+	
+	if verbose > 3 and debug_name then
+		print(string.format("[hitboxes_lib]         OBB MISS: No valid face intersection"))
+	end
+	
+	return false, nil, nil, nil, nil
 end
 
 -- Helper function for sphere-box intersection
@@ -585,13 +761,29 @@ function hitboxes_lib.raycast_hit(hitboxes, hit_data, max_distance)
 				box.aabb.x_max, box.aabb.y_max, box.aabb.z_max))
 		end
 		
-		local intersects, distance, hit_axis = ray_intersects_aabb(ray_origin, ray_dir, box.aabb, verbose > 3 and name or nil)
+		-- First do AABB test for broadphase (quick rejection)
+		local aabb_intersects = ray_intersects_aabb(ray_origin, ray_dir, box.aabb, nil)
+		
+		if not aabb_intersects then
+			if verbose > 2 then
+				print(string.format("[hitboxes_lib]     -> AABB MISS (broadphase rejection)"))
+			end
+			goto continue
+		end
+		
+		-- AABB hit, now do precise OBB test
+		local intersects, distance, hit_axis, hit_pos_local, hit_pos = ray_intersects_obb(
+			ray_origin, ray_dir, 
+			box.vertices, box.original_vertices, 
+			box.position, box.yaw, 
+			verbose > 3 and name or nil
+		)
 		
 		if verbose > 2 then
 			if intersects then
-				print(string.format("[hitboxes_lib]     -> HIT at distance %.2f on axis %s", distance, hit_axis))
+				print(string.format("[hitboxes_lib]     -> OBB HIT at distance %.2f on axis %s", distance, hit_axis))
 			else
-				print(string.format("[hitboxes_lib]     -> MISS"))
+				print(string.format("[hitboxes_lib]     -> OBB MISS (failed precise test)"))
 			end
 		end
 		
@@ -600,34 +792,11 @@ function hitboxes_lib.raycast_hit(hitboxes, hit_data, max_distance)
 				print(string.format("[hitboxes_lib] Ray hit box '%s' at distance %.2f", name, distance))
 			end
 			
-			-- Calculate hit position in world coordinates (relative to ref_pos)
-			local hit_pos = {
-				x = ray_origin.x + ray_dir.x * distance,
-				y = ray_origin.y + ray_dir.y * distance,
-				z = ray_origin.z + ray_dir.z * distance
-			}
-			
-			-- To get relative position within the original unrotated hitbox:
-			-- 1. Subtract the box position (reverse translation)
-			local hit_pos_translated = {
-				x = hit_pos.x - box.position.x,
-				y = hit_pos.y - box.position.y,
-				z = hit_pos.z - box.position.z
-			}
-			
-			-- 2. Apply reverse rotation (rotate by -yaw)
-			local cos_yaw = math.cos(-box.yaw)
-			local sin_yaw = math.sin(-box.yaw)
-			local hit_pos_local = {
-				x = hit_pos_translated.x * cos_yaw - hit_pos_translated.z * sin_yaw,
-				y = hit_pos_translated.y,
-				z = hit_pos_translated.x * sin_yaw + hit_pos_translated.z * cos_yaw
-			}
-			
-			-- 3. Get AABB of original unrotated box
+			-- Get AABB of original unrotated box
 			local orig_aabb = get_aabb_from_vertices(box.original_vertices)
 			
-			-- 4. Normalize to 0..1 range relative to original unrotated box
+			-- Normalize to 0..1 range relative to original unrotated box
+			-- hit_pos_local is already in local (unrotated) coordinates from ray_intersects_obb
 			local hit_relative = {
 				x = (hit_pos_local.x - orig_aabb.x_min) / (orig_aabb.x_max - orig_aabb.x_min),
 				y = (hit_pos_local.y - orig_aabb.y_min) / (orig_aabb.y_max - orig_aabb.y_min),
@@ -639,15 +808,12 @@ function hitboxes_lib.raycast_hit(hitboxes, hit_data, max_distance)
 			hit_relative.y = math.max(0, math.min(1, hit_relative.y))
 			hit_relative.z = math.max(0, math.min(1, hit_relative.z))
 			
-			-- Convert hit_axis from global to local coordinates
-			local local_hit_axis = global_axis_to_local(hit_axis, box.yaw)
-			
 			table.insert(hits, {
 				name = name,
 				distance = distance,
 				position = hit_pos,
 				hit_relative = hit_relative,
-				hit_axis = local_hit_axis,
+				hit_axis = hit_axis,  -- Already in local coordinates from OBB test
 				orig = box.orig
 			})
 		elseif intersects and max_distance then
@@ -655,6 +821,8 @@ function hitboxes_lib.raycast_hit(hitboxes, hit_data, max_distance)
 				print(string.format("[hitboxes_lib]     -> Beyond max_distance (%.2f > %.2f)", distance, max_distance))
 			end
 		end
+		
+		::continue::
 	end
 	
 	-- Sort by distance (first hit first)
@@ -738,60 +906,50 @@ function hitboxes_lib.sphere_hit(hitboxes, hit_data)
 				box.aabb.x_max, box.aabb.y_max, box.aabb.z_max))
 		end
 		
-		-- Step 1: Test if ray intersects the box directly
-		local ray_intersects, ray_distance, hit_axis = ray_intersects_aabb(center, look_dir, box.aabb)
+		-- Step 1: Test if ray intersects the box directly (using OBB)
+		local aabb_intersects = ray_intersects_aabb(center, look_dir, box.aabb)
 		
-		if ray_intersects and ray_distance <= max_distance then
-			-- Direct hit - ray passes through the box
-			if verbose > 3 then
-				print(string.format("[hitboxes_lib]     -> Ray DIRECT HIT at distance %.2f on axis %s", ray_distance, hit_axis))
+		if aabb_intersects then
+			-- Do precise OBB test
+			local ray_intersects, ray_distance, hit_axis, hit_pos_local, sphere_pos_at_hit = ray_intersects_obb(
+				center, look_dir,
+				box.vertices, box.original_vertices,
+				box.position, box.yaw,
+				verbose > 3 and name or nil
+			)
+			
+			if ray_intersects and ray_distance <= max_distance then
+				-- Direct hit - ray passes through the box
+				if verbose > 3 then
+					print(string.format("[hitboxes_lib]     -> Ray DIRECT HIT at distance %.2f on axis %s", ray_distance, hit_axis))
+				end
+				
+				local orig_aabb = get_aabb_from_vertices(box.original_vertices)
+				local hit_relative = {
+					x = (hit_pos_local.x - orig_aabb.x_min) / (orig_aabb.x_max - orig_aabb.x_min),
+					y = (hit_pos_local.y - orig_aabb.y_min) / (orig_aabb.y_max - orig_aabb.y_min),
+					z = (hit_pos_local.z - orig_aabb.z_min) / (orig_aabb.z_max - orig_aabb.z_min)
+				}
+				
+				hit_relative.x = math.max(0, math.min(1, hit_relative.x))
+				hit_relative.y = math.max(0, math.min(1, hit_relative.y))
+				hit_relative.z = math.max(0, math.min(1, hit_relative.z))
+				
+				table.insert(hits, {
+					name = name,
+					distance = ray_distance,
+					position = sphere_pos_at_hit,
+					hit_relative = hit_relative,
+					hit_axis = hit_axis,  -- Already in local coordinates
+					orig = box.orig
+				})
+				goto continue_sphere
 			end
-			
-			local sphere_pos_at_hit = {
-				x = center.x + look_dir.x * ray_distance,
-				y = center.y + look_dir.y * ray_distance,
-				z = center.z + look_dir.z * ray_distance
-			}
-			
-			-- Calculate hit_relative (same logic as raycast_hit)
-			local hit_pos_translated = {
-				x = sphere_pos_at_hit.x - box.position.x,
-				y = sphere_pos_at_hit.y - box.position.y,
-				z = sphere_pos_at_hit.z - box.position.z
-			}
-			
-			local cos_yaw = math.cos(-box.yaw)
-			local sin_yaw = math.sin(-box.yaw)
-			local hit_pos_local = {
-				x = hit_pos_translated.x * cos_yaw - hit_pos_translated.z * sin_yaw,
-				y = hit_pos_translated.y,
-				z = hit_pos_translated.x * sin_yaw + hit_pos_translated.z * cos_yaw
-			}
-			
-			local orig_aabb = get_aabb_from_vertices(box.original_vertices)
-			local hit_relative = {
-				x = (hit_pos_local.x - orig_aabb.x_min) / (orig_aabb.x_max - orig_aabb.x_min),
-				y = (hit_pos_local.y - orig_aabb.y_min) / (orig_aabb.y_max - orig_aabb.y_min),
-				z = (hit_pos_local.z - orig_aabb.z_min) / (orig_aabb.z_max - orig_aabb.z_min)
-			}
-			
-			hit_relative.x = math.max(0, math.min(1, hit_relative.x))
-			hit_relative.y = math.max(0, math.min(1, hit_relative.y))
-			hit_relative.z = math.max(0, math.min(1, hit_relative.z))
-			
-			-- Convert hit_axis from global to local coordinates
-			local local_hit_axis = global_axis_to_local(hit_axis, box.yaw)
-			
-			table.insert(hits, {
-				name = name,
-				distance = ray_distance,
-				position = sphere_pos_at_hit,
-				hit_relative = hit_relative,
-				hit_axis = local_hit_axis,
-				orig = box.orig
-			})
-		else
-			-- Step 2: Ray misses box - check if sphere can still hit due to its radius
+		end
+		
+		-- If we got here, ray didn't hit directly
+		-- Step 2: Ray misses box - check if sphere can still hit due to its radius
+		do
 			local min_distance, closest_t = ray_to_aabb_distance(center, look_dir, box.aabb)
 			
 			if verbose > 3 then
@@ -899,6 +1057,8 @@ function hitboxes_lib.sphere_hit(hitboxes, hit_data)
 				end
 			end
 		end
+		
+		::continue_sphere::
 	end
 	
 	-- Sort by distance (closest first)
@@ -1008,60 +1168,50 @@ function hitboxes_lib.box_hit(hitboxes, hit_data)
 				box.aabb.x_max, box.aabb.y_max, box.aabb.z_max))
 		end
 		
-		-- Step 1: Test if ray intersects the box directly
-		local ray_intersects, ray_distance, hit_axis = ray_intersects_aabb(ray_origin, hit_from_dir, box.aabb)
+		-- Step 1: Test if ray intersects the box directly (using OBB)
+		local aabb_intersects = ray_intersects_aabb(ray_origin, hit_from_dir, box.aabb)
 		
-		if ray_intersects and ray_distance <= max_distance then
-			-- Direct hit - ray passes through the box
-			if verbose > 3 then
-				print(string.format("[hitboxes_lib]     -> Ray DIRECT HIT at distance %.2f on axis %s", ray_distance, hit_axis))
+		if aabb_intersects then
+			-- Do precise OBB test
+			local ray_intersects, ray_distance, hit_axis, hit_pos_local, box_pos_at_hit = ray_intersects_obb(
+				ray_origin, hit_from_dir,
+				box.vertices, box.original_vertices,
+				box.position, box.yaw,
+				verbose > 3 and name or nil
+			)
+			
+			if ray_intersects and ray_distance <= max_distance then
+				-- Direct hit - ray passes through the box
+				if verbose > 3 then
+					print(string.format("[hitboxes_lib]     -> Ray DIRECT HIT at distance %.2f on axis %s", ray_distance, hit_axis))
+				end
+				
+				local orig_aabb = get_aabb_from_vertices(box.original_vertices)
+				local hit_relative = {
+					x = (hit_pos_local.x - orig_aabb.x_min) / (orig_aabb.x_max - orig_aabb.x_min),
+					y = (hit_pos_local.y - orig_aabb.y_min) / (orig_aabb.y_max - orig_aabb.y_min),
+					z = (hit_pos_local.z - orig_aabb.z_min) / (orig_aabb.z_max - orig_aabb.z_min)
+				}
+				
+				hit_relative.x = math.max(0, math.min(1, hit_relative.x))
+				hit_relative.y = math.max(0, math.min(1, hit_relative.y))
+				hit_relative.z = math.max(0, math.min(1, hit_relative.z))
+				
+				table.insert(hits, {
+					name = name,
+					distance = ray_distance,
+					position = box_pos_at_hit,
+					hit_relative = hit_relative,
+					hit_axis = hit_axis,  -- Already in local coordinates
+					orig = box.orig,
+					vertices = box.vertices
+				})
+				goto continue_box
 			end
-			
-			local box_pos_at_hit = {
-				x = ray_origin.x + hit_from_dir.x * ray_distance,
-				y = ray_origin.y + hit_from_dir.y * ray_distance,
-				z = ray_origin.z + hit_from_dir.z * ray_distance
-			}
-			
-			-- Calculate hit_relative (same logic as raycast_hit)
-			local hit_pos_translated = {
-				x = box_pos_at_hit.x - box.position.x,
-				y = box_pos_at_hit.y - box.position.y,
-				z = box_pos_at_hit.z - box.position.z
-			}
-			
-			local cos_yaw = math.cos(-box.yaw)
-			local sin_yaw = math.sin(-box.yaw)
-			local hit_pos_local = {
-				x = hit_pos_translated.x * cos_yaw - hit_pos_translated.z * sin_yaw,
-				y = hit_pos_translated.y,
-				z = hit_pos_translated.x * sin_yaw + hit_pos_translated.z * cos_yaw
-			}
-			
-			local orig_aabb = get_aabb_from_vertices(box.original_vertices)
-			local hit_relative = {
-				x = (hit_pos_local.x - orig_aabb.x_min) / (orig_aabb.x_max - orig_aabb.x_min),
-				y = (hit_pos_local.y - orig_aabb.y_min) / (orig_aabb.y_max - orig_aabb.y_min),
-				z = (hit_pos_local.z - orig_aabb.z_min) / (orig_aabb.z_max - orig_aabb.z_min)
-			}
-			
-			hit_relative.x = math.max(0, math.min(1, hit_relative.x))
-			hit_relative.y = math.max(0, math.min(1, hit_relative.y))
-			hit_relative.z = math.max(0, math.min(1, hit_relative.z))
-			
-			-- Convert hit_axis from global to local coordinates
-			local local_hit_axis = global_axis_to_local(hit_axis, box.yaw)
-			
-			table.insert(hits, {
-				name = name,
-				distance = ray_distance,
-				position = box_pos_at_hit,
-				hit_relative = hit_relative,
-				hit_axis = local_hit_axis,
-				orig = box.orig,
-				vertices = box.vertices
-			})
-		else
+		end
+		
+		-- If ray didn't hit, check swept box collision
+		do
 			-- Step 2: Ray misses box - check if attack box can still hit due to its size
 			local max_box_size = math.max(box_half_size.x, box_half_size.y, box_half_size.z)
 			local min_distance, closest_t = ray_to_aabb_distance(ray_origin, hit_from_dir, box.aabb)
@@ -1181,6 +1331,8 @@ function hitboxes_lib.box_hit(hitboxes, hit_data)
 				end
 			end
 		end
+		
+		::continue_box::
 	end
 	
 	-- Sort by distance (closest first)
