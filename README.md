@@ -16,4 +16,4 @@ CC BY-SA 4.0 - check [LICENSE.md](LICENSE.md) file
 Copyright (c) 2025 SFENCE (CC BY-SA 4.0): All textures not mentioned bellow.
 
 ## Found bug? Want improvements?
-If you found bug, have improvement idea etc, use https://github.com/sfence/hitboxs_lib/issues . Author is opened to help via PR, but strongly recommend to consult improvement idea first via issue or different communication platform.
+If you found bug, have improvement idea etc, use https://github.com/sfence/hitboxes_lib/issues . Author is opened to help via PR, but strongly recommend to consult improvement idea first via issue or different communication platform.
