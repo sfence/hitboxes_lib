@@ -1,6 +1,6 @@
 # License of source code
 
-The MIT License (MIT)
+## The MIT License (MIT)
 Copyright (c) 2025 SFENCE <sfence.software@gmail.com>
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
