@@ -19,11 +19,63 @@ local function print_hits(hits)
 	end
 end
 
+-- Compare two hit results for differences
+local function compare_hits(hits1, hits2, label1, label2)
+	if not hits1 and not hits2 then
+		print(string.format("  ✓ Both approaches returned nil (no hits)"))
+		return true
+	end
+	
+	if not hits1 or not hits2 then
+		print(string.format("  ✗ DIFFERENCE: One approach returned nil, the other didn't"))
+		print(string.format("    %s: %s", label1, hits1 and "has hits" or "nil"))
+		print(string.format("    %s: %s", label2, hits2 and "has hits" or "nil"))
+		return false
+	end
+	
+	if #hits1 ~= #hits2 then
+		print(string.format("  ✗ DIFFERENCE: Different number of hits"))
+		print(string.format("    %s: %d hits", label1, #hits1))
+		print(string.format("    %s: %d hits", label2, #hits2))
+		return false
+	end
+	
+	local all_match = true
+	for i = 1, #hits1 do
+		local h1, h2 = hits1[i], hits2[i]
+		
+		if h1.name ~= h2.name then
+			print(string.format("  ✗ Hit #%d: Different names ('%s' vs '%s')", i, h1.name, h2.name))
+			all_match = false
+		end
+		
+		if math.abs(h1.distance - h2.distance) > 0.001 then
+			print(string.format("  ✗ Hit #%d (%s): Different distances (%.4f vs %.4f)", 
+				i, h1.name, h1.distance, h2.distance))
+			all_match = false
+		end
+		
+		if h1.hit_axis ~= h2.hit_axis then
+			print(string.format("  ✗ Hit #%d (%s): Different hit axes ('%s' vs '%s')", 
+				i, h1.name, h1.hit_axis or "nil", h2.hit_axis or "nil"))
+			all_match = false
+		end
+	end
+	
+	if all_match then
+		print(string.format("  ✓ Both approaches produced identical results (%d hit%s)", 
+			#hits1, #hits1 == 1 and "" or "s"))
+	end
+	
+	return all_match
+end
+
 core.register_tool("hitboxes_lib:hitbox_visualizer_tool", {
 	description = "Hitbox Visualizer Tool\n" ..
 	              "Left-click: Show hitboxes visually (attached, 30s)\n" ..
 	              "Right-click: Test all hit detection modes and print results\n" ..
-	              "  (raycast, box, and sphere)\n" ..
+	              "  (raycast direct + detect_hits, box, and sphere)\n" ..
+	              "  Compares direct vs top-level API approach\n" ..
 	              "Shift+Left-click: Slow down target",
 	inventory_image = "hitboxes_lib_hitbox_tool.png",
 	range = 10.0,
@@ -61,6 +113,8 @@ core.register_tool("hitboxes_lib:hitbox_visualizer_tool", {
 		local eye_height = user:get_properties().eye_height
 		local ref_pos = puncher_pos
 		local hit_from_pos = vector.add(puncher_pos, vector.new(0, eye_height, 0))
+		--local ref_pos = entity_pos
+		--local hit_from_pos = vector.subtract(vector.add(puncher_pos, vector.new(0, eye_height, 0)), ref_pos)
 		local hit_from_dir = user:get_look_dir()
 		
 		-- Get target rotation
@@ -86,9 +140,22 @@ core.register_tool("hitboxes_lib:hitbox_visualizer_tool", {
 			hit_from_dir = hit_from_dir,
 		}
 		
-		-- Perform raycast
+		-- Perform raycast (direct approach)
 		hit_data.range = 10
 		local hits = hitboxes_lib.raycast_hit(hitboxes, hit_data, 10)
+		--print(dump(hit_data))
+		
+		-- Perform raycast using detect_hits (top-level approach for comparison)
+		local hits_detect = hitboxes_lib.detect_hits({
+			ref_pos = ref_pos,
+			hit_from_pos = hit_from_pos,
+			hit_from_dir = hit_from_dir,
+			hitgroup_name = hitgroup_name,
+			hitbox_pos = entity_pos,
+			hitbox_rot = target_rot,
+			mode = "raycast",
+			range = 10
+		})
 		
 		-- Prepare hit_data for box test (box in local coordinates)
 		local _box_hit_local = hitboxes_lib.collisionbox_to_box({-0.1, -0.1, -0.1, 0.1, 0.1, 0.1})
@@ -97,11 +164,12 @@ core.register_tool("hitboxes_lib:hitbox_visualizer_tool", {
 			hit_from_pos = hit_from_pos,
 			hit_from_dir = hit_from_dir,
 			box = _box_hit_local,
-			box_rot = user:get_rotation(),
+			box_rot = vector.new(0, user:get_look_horizontal(), 0),
 			range = 10,
 		}
 		local box_hits = hitboxes_lib.box_hit(hitboxes, hit_data_box)
-		
+		--print(dump(hit_data_box))
+
 		-- Perform sphere hit test (radius 0.1)
 		local hit_data_sphere = {
 			ref_pos = ref_pos,
@@ -112,6 +180,7 @@ core.register_tool("hitboxes_lib:hitbox_visualizer_tool", {
 		}
 
 		local sphere_hits = hitboxes_lib.sphere_hit(hitboxes, hit_data_sphere)
+		print(dump(hit_data_sphere))
 
 		-- Print hit information to terminal
 		print("========================================")
@@ -123,8 +192,14 @@ core.register_tool("hitboxes_lib:hitbox_visualizer_tool", {
 		print(string.format("  Relative move: (%.2f, %.2f, %.2f)", move.x, move.y, move.z))
 		
 		print("========================================")
-		print("Raycast Hits:")
+		print("Raycast Hits (Direct approach - raycast_hit):")
 		print_hits(hits)
+		print("========================================")
+		print("Raycast Hits (Top-level approach - detect_hits):")
+		print_hits(hits_detect)
+		print("========================================")
+		print("Comparison of Raycast approaches:")
+		compare_hits(hits, hits_detect, "Direct (raycast_hit)", "Top-level (detect_hits)")
 		print("========================================")
 		print("Box Hits:")
 		print_hits(box_hits)
