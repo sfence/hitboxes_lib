@@ -673,7 +673,7 @@ function hitboxes_lib.raycast_hit(hitboxes, hit_data, max_distance)
 	end
 	
 	local ref_pos = hit_data.ref_pos
-	local hit_from_pos = hit_data.hit_from_pos
+	local hit_from_relpos = hit_data.hit_from_relpos
 	local hit_from_dir = hit_data.hit_from_dir
 	
 	if not ref_pos then
@@ -683,9 +683,9 @@ function hitboxes_lib.raycast_hit(hitboxes, hit_data, max_distance)
 		return nil
 	end
 	
-	if not hit_from_pos then
+	if not hit_from_relpos then
 		if verbose > 0 then
-			print("[hitboxes_lib] Warning: Missing hit_from_pos in hit_data")
+			print("[hitboxes_lib] Warning: Missing hit_from_relpos (relative position) in hit_data")
 		end
 		return nil
 	end
@@ -704,17 +704,16 @@ function hitboxes_lib.raycast_hit(hitboxes, hit_data, max_distance)
 		return nil
 	end
 	
-	-- Ray origin (convert to relative coordinates)
+	-- Ray origin in relative coordinates (directly from hit_from_relpos)
 	local ray_origin = {
-		x = hit_from_pos.x - ref_pos.x,
-		y = hit_from_pos.y - ref_pos.y,
-		z = hit_from_pos.z - ref_pos.z
+		x = hit_from_relpos.x,
+		y = hit_from_relpos.y,
+		z = hit_from_relpos.z
 	}
 	local ray_dir = hit_from_dir
 	
 	if verbose > 2 then
 		print(string.format("[hitboxes_lib] Reference pos: (%.2f, %.2f, %.2f)", ref_pos.x, ref_pos.y, ref_pos.z))
-		print(string.format("[hitboxes_lib] Hit from pos (absolute): (%.2f, %.2f, %.2f)", hit_from_pos.x, hit_from_pos.y, hit_from_pos.z))
 		print(string.format("[hitboxes_lib] Ray origin (relative): (%.2f, %.2f, %.2f)", ray_origin.x, ray_origin.y, ray_origin.z))
 		print(string.format("[hitboxes_lib] Ray dir: (%.2f, %.2f, %.2f)", ray_dir.x, ray_dir.y, ray_dir.z))
 		
@@ -843,26 +842,21 @@ end
 -- Sphere hit detection
 function hitboxes_lib.sphere_hit(hitboxes, hit_data)
 	local ref_pos = hit_data.ref_pos
-	local hit_from_pos = hit_data.hit_from_pos
+	local hit_from_relpos = hit_data.hit_from_relpos
 	local hit_from_dir = hit_data.hit_from_dir
 	local radius = hit_data.radius or hit_data.sphere_radius or 1.0
 	local max_distance = hit_data.range or 10
 	
-	-- Calculate sphere center in relative coordinates
-	local center = {
-		x = hit_from_pos.x - ref_pos.x,
-		y = hit_from_pos.y - ref_pos.y,
-		z = hit_from_pos.z - ref_pos.z
-	}
-	
-	if verbose > 1 then
-		print(string.format("[hitboxes_lib] Sphere hit detection, center: (%.2f, %.2f, %.2f), radius: %.2f",
-			center.x, center.y, center.z, radius))
-	end
-	
 	if not ref_pos then
 		if verbose > 0 then
 			print("[hitboxes_lib] Warning: Missing ref_pos (reference position) in hit_data")
+		end
+		return nil
+	end
+	
+	if not hit_from_relpos then
+		if verbose > 0 then
+			print("[hitboxes_lib] Warning: Missing hit_from_relpos (relative position) in hit_data")
 		end
 		return nil
 	end
@@ -872,6 +866,18 @@ function hitboxes_lib.sphere_hit(hitboxes, hit_data)
 			print("[hitboxes_lib] Warning: Missing hit_from_dir in hit_data")
 		end
 		return nil
+	end
+	
+	-- Sphere center in relative coordinates (directly from hit_from_relpos)
+	local center = {
+		x = hit_from_relpos.x,
+		y = hit_from_relpos.y,
+		z = hit_from_relpos.z
+	}
+	
+	if verbose > 1 then
+		print(string.format("[hitboxes_lib] Sphere hit detection, center: (%.2f, %.2f, %.2f), radius: %.2f",
+			center.x, center.y, center.z, radius))
 	end
 	
 	if not hitboxes or type(hitboxes) ~= "table" then
@@ -1083,7 +1089,7 @@ function hitboxes_lib.box_hit(hitboxes, hit_data)
 	end
 	
 	local ref_pos = hit_data.ref_pos
-	local hit_from_pos = hit_data.hit_from_pos
+	local hit_from_relpos = hit_data.hit_from_relpos
 	local hit_from_dir = hit_data.hit_from_dir
 	local box = hit_data.box
 	local box_rot = hit_data.box_rot or {x=0, y=0, z=0}
@@ -1096,9 +1102,9 @@ function hitboxes_lib.box_hit(hitboxes, hit_data)
 		return nil
 	end
 	
-	if not hit_from_pos then
+	if not hit_from_relpos then
 		if verbose > 0 then
-			print("[hitboxes_lib] Warning: Missing hit_from_pos in hit_data")
+			print("[hitboxes_lib] Warning: Missing hit_from_relpos (relative position) in hit_data")
 		end
 		return nil
 	end
@@ -1130,7 +1136,13 @@ function hitboxes_lib.box_hit(hitboxes, hit_data)
 	end
 	
 	-- Transform box to relative coordinates
-	local attack_box = hitboxes_lib.transform_attack_box(box, hit_from_pos, box_rot, ref_pos)
+	-- hit_from_relpos is already relative, need to convert to absolute for transform_attack_box
+	local abs_pos = {
+		x = hit_from_relpos.x + ref_pos.x,
+		y = hit_from_relpos.y + ref_pos.y,
+		z = hit_from_relpos.z + ref_pos.z
+	}
+	local attack_box = hitboxes_lib.transform_attack_box(box, abs_pos, box_rot, ref_pos)
 	
 	-- Get attack box AABB
 	local attack_aabb = attack_box
@@ -1387,12 +1399,12 @@ end
 -- Returns list of hits or nil if no hits detected
 -- This is a pure detection function - it does not process hits or call callbacks
 -- 
--- hit_data structure should contain:
+-- hit_data structure must contain:
 --   ref_pos: reference position (vector) - all coordinates are relative to this
---   hit_from_pos: position from where hit test originates (vector)
+--   hit_from_relpos: position from where hit test originates (vector, RELATIVE to ref_pos)
 --   hit_from_dir: direction of hit test (normalized vector)
 --   hitgroup_name: name of registered hitbox group to test against
---   hitbox_pos: position of hitboxes (vector)
+--   hitbox_relpos: relative position of hitboxes (vector, RELATIVE to ref_pos)
 --   hitbox_rot: rotation of hitboxes (rotation table or yaw number)
 --   
 --   Optional detection mode parameters:
@@ -1401,12 +1413,12 @@ end
 --   
 --   For sphere mode:
 --   sphere_radius: radius of sphere (number, default: 1.0)
---                  sphere center is automatically derived from hit_from_pos
+--                  sphere center is automatically derived from hit_from_relpos
 --   
 --   For box mode:
 --   box: box definition (AABB or 8 vertices) in local coordinates
 --   box_rot: rotation of box (rotation table or yaw number, default: {0,0,0})
---            box is automatically transformed and positioned at hit_from_pos
+--            box is automatically transformed and positioned at hit_from_relpos
 function hitboxes_lib.detect_hits(hit_data)
 	if verbose > 1 then
 		print("[hitboxes_lib] detect_hits called")
@@ -1421,10 +1433,10 @@ function hitboxes_lib.detect_hits(hit_data)
 	end
 	
 	local ref_pos = hit_data.ref_pos
-	local hit_from_pos = hit_data.hit_from_pos
+	local hit_from_relpos = hit_data.hit_from_relpos
 	local hit_from_dir = hit_data.hit_from_dir
 	local hitgroup_name = hit_data.hitgroup_name
-	local hitbox_pos = hit_data.hitbox_pos
+	local hitbox_relpos = hit_data.hitbox_relpos
 	local hitbox_rot = hit_data.hitbox_rot
 	
 	if not ref_pos then
@@ -1434,9 +1446,9 @@ function hitboxes_lib.detect_hits(hit_data)
 		return nil
 	end
 	
-	if not hit_from_pos then
+	if not hit_from_relpos then
 		if verbose > 0 then
-			print("[hitboxes_lib] Warning: Missing hit_from_pos in hit_data")
+			print("[hitboxes_lib] Warning: Missing hit_from_relpos (relative position) in hit_data")
 		end
 		return nil
 	end
@@ -1455,9 +1467,9 @@ function hitboxes_lib.detect_hits(hit_data)
 		return nil
 	end
 	
-	if not hitbox_pos then
+	if not hitbox_relpos then
 		if verbose > 0 then
-			print("[hitboxes_lib] Warning: Missing hitbox_pos in hit_data")
+			print("[hitboxes_lib] Warning: Missing hitbox_relpos (relative position) in hit_data")
 		end
 		return nil
 	end
@@ -1481,18 +1493,17 @@ function hitboxes_lib.detect_hits(hit_data)
 		print(string.format("[hitboxes_lib] Using hitbox group: '%s'", hitgroup_name))
 	end
 	
-	-- Calculate relative position for hitboxes
+	-- Use hitbox relative position directly
 	local move = {
-		x = hitbox_pos.x - ref_pos.x,
-		y = hitbox_pos.y - ref_pos.y,
-		z = hitbox_pos.z - ref_pos.z
+		x = hitbox_relpos.x,
+		y = hitbox_relpos.y,
+		z = hitbox_relpos.z
 	}
 	
 	if verbose > 2 then
 		print(string.format("[hitboxes_lib] Reference pos: (%.2f, %.2f, %.2f)", ref_pos.x, ref_pos.y, ref_pos.z))
-		print(string.format("[hitboxes_lib] Hitbox pos: (%.2f, %.2f, %.2f)", hitbox_pos.x, hitbox_pos.y, hitbox_pos.z))
-		print(string.format("[hitboxes_lib] Hit from pos: (%.2f, %.2f, %.2f)", hit_from_pos.x, hit_from_pos.y, hit_from_pos.z))
-		print(string.format("[hitboxes_lib] Relative move: (%.2f, %.2f, %.2f)", move.x, move.y, move.z))
+		print(string.format("[hitboxes_lib] Hitbox relpos: (%.2f, %.2f, %.2f)", move.x, move.y, move.z))
+		print(string.format("[hitboxes_lib] Hit from relpos: (%.2f, %.2f, %.2f)", hit_from_relpos.x, hit_from_relpos.y, hit_from_relpos.z))
 	end
 	
 	-- Get transformed hitboxes

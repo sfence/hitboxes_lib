@@ -48,21 +48,8 @@ Boxes can be defined in two ways:
         --     {x, y, z},  -- point 8
         -- },
         
-        on_hit = function(obj, hit_data)
-            -- obj (ObjectRef): The entity/player being hit (same as hit_data.target)
-            -- 
-            -- hit_data contains:
-            --   target (ObjectRef): The entity/player being hit
-            --   attacker (ObjectRef): The entity/player attacking
-            --   ref_pos (vector): Reference position considered as point (0,0,0)
-            --   pos (vector): Same as ref_pos (for backward compatibility)
-            --   dir (normalized vector): Direction from on_punch callback
-            --   attack_dir (normalized vector): Direction vector from attacker to target
-            --   damage (number): Damage amount (can be modified)
-            --   details (table): hit details
-            --
-            -- Return true to prevent default damage handling
-        end,
+        -- Optional: priority for hit ordering (higher = checked first)
+        priority = number,
     },
     ...
 }
@@ -75,24 +62,17 @@ hitboxes_lib.register_hitboxes("mobs:zombie", {
     head = {
         x_min = -0.25, y_min = 1.4, z_min = -0.25,
         x_max = 0.25, y_max = 1.9, z_max = 0.25,
-        on_hit = function(obj, hit_data)
-            -- Headshot: double damage
-            hit_data.damage = hit_data.damage * 2
-            obj:set_hp(obj:get_hp() - hit_data.damage)
-            return true -- Prevent default damage
-        end
+        priority = 10  -- Check head first
     },
     torso = {
         x_min = -0.35, y_min = 0.6, z_min = -0.2,
-        x_max = 0.35, y_max = 1.4, z_max = 0.2
+        x_max = 0.35, y_max = 1.4, z_max = 0.2,
+        priority = 5
     },
     legs = {
         x_min = -0.25, y_min = 0.0, z_min = -0.2,
         x_max = 0.25, y_max = 0.6, z_max = 0.2,
-        on_hit = function(obj, hit_data)
-            -- Leg hit: slow down target
-            hit_data.target:set_physics_override({speed = 0.5})
-        end
+        priority = 1
     },
     -- Box defined by 8 vertices (for custom shapes)
     custom_box = {
@@ -122,7 +102,7 @@ Detect which hitboxes are intersected by a ray attack.
 - `hitboxes` (table): Hitboxes table as returned from `get_transformed_boxes()`
 - `hit_data` (table): Hit information containing:
   - `ref_pos` (vector): Reference position considered as point (0,0,0) - all calculations are relative to this
-  - `hit_from_pos` (vector): Position from where hit test originates
+  - `hit_from_relpos` (vector): Position from where hit test originates, **relative to ref_pos**
   - `hit_from_dir` (normalized vector): Direction vector of hit test (normalized)
 - `max_distance` (number): Maximum ray distance
 
@@ -141,13 +121,13 @@ Detect which hitboxes are intersected by a ray attack.
 **Example:**
 ```lua
 local ref_pos = player:get_pos()
-local hit_from_pos = vector.add(ref_pos, {x=0, y=player:get_properties().eye_height, z=0})
+local hit_from_relpos = {x=0, y=player:get_properties().eye_height, z=0}  -- relative to ref_pos
 local move = vector.subtract(target:get_pos(), ref_pos)
 local hitboxes = hitboxes_lib.get_transformed_boxes("mobs:zombie", move, target:get_rotation())
 
 local hits = hitboxes_lib.raycast_hit(hitboxes, {
     ref_pos = ref_pos,
-    hit_from_pos = hit_from_pos,
+    hit_from_relpos = hit_from_relpos,
     hit_from_dir = player:get_look_dir()
 }, 5.0)
 
@@ -166,13 +146,13 @@ end
 
 Detect which hitboxes are intersected by a spherical volume swept along the hit direction.
 
-**Important:** The sphere center is automatically calculated from `hit_data.hit_from_pos` in relative coordinates (relative to `hit_data.ref_pos`). The function performs a ray-AABB test from the sphere center along the hit direction, then verifies sphere-AABB collision at the intersection point.
+**Important:** The sphere center is `hit_data.hit_from_relpos`, which must be **relative to `hit_data.ref_pos`**. The function performs a ray-AABB test from the sphere center along the hit direction, then verifies sphere-AABB collision at the intersection point.
 
 **Parameters:**
 - `hitboxes` (table): Hitboxes table as returned from `get_transformed_boxes()`
 - `hit_data` (table): Hit information containing:
   - `ref_pos` (vector): Reference position considered as point (0,0,0)
-  - `hit_from_pos` (vector): Position from where hit test originates (sphere center is derived from this)
+  - `hit_from_relpos` (vector): Position from where hit test originates (sphere center), **relative to ref_pos**
   - `hit_from_dir` (normalized vector): Direction vector of hit test
   - `radius` or `sphere_radius` (number, optional): Radius of the sphere. Defaults to 1.0
   - `range` (number, optional): Maximum range. Defaults to 10
@@ -185,13 +165,13 @@ Detect which hitboxes are intersected by a spherical volume swept along the hit 
 **Example:**
 ```lua
 local ref_pos = player:get_pos()
-local hit_from_pos = player:get_pos()  -- Sphere center derived from this
+local hit_from_relpos = {x=0, y=0, z=0}  -- Sphere center at ref_pos (relative coordinates)
 local move = vector.subtract(target:get_pos(), ref_pos)
 local hitboxes = hitboxes_lib.get_transformed_boxes("mobs:zombie", move, target:get_rotation())
 
 local hits = hitboxes_lib.sphere_hit(hitboxes, {
     ref_pos = ref_pos,
-    hit_from_pos = hit_from_pos,
+    hit_from_relpos = hit_from_relpos,
     hit_from_dir = player:get_look_dir(),
     sphere_radius = 0.5,
     range = 5.0
@@ -202,13 +182,13 @@ local hits = hitboxes_lib.sphere_hit(hitboxes, {
 
 Detect which hitboxes are intersected by an oriented box volume swept along the attack direction.
 
-**Important:** The box is automatically transformed and positioned at `hit_from_pos` using `box_rot` rotation. The function performs collision detection along the hit direction.
+**Important:** The box is automatically transformed and positioned at `hit_from_relpos` (relative to `ref_pos`) using `box_rot` rotation. The function performs collision detection along the hit direction.
 
 **Parameters:**
 - `hitboxes` (table): Hitboxes table as returned from `get_transformed_boxes()`
 - `hit_data` (table): Hit information containing:
   - `ref_pos` (vector): Reference position considered as point (0,0,0)
-  - `hit_from_pos` (vector): Position from where hit test originates (box is positioned here)
+  - `hit_from_relpos` (vector): Position from where hit test originates (box is positioned here), **relative to ref_pos**
   - `hit_from_dir` (normalized vector): Direction vector of hit test
   - `box` (table): Box definition in local coordinates, either:
     - AABB format: `{x_min, y_min, z_min, x_max, y_max, z_max}`
@@ -224,7 +204,7 @@ Detect which hitboxes are intersected by an oriented box volume swept along the 
 **Example:**
 ```lua
 local ref_pos = player:get_pos()
-local hit_from_pos = player:get_pos()
+local hit_from_relpos = {x=0, y=0, z=0}  -- Box positioned at ref_pos (relative coordinates)
 local move = vector.subtract(target:get_pos(), ref_pos)
 local hitboxes = hitboxes_lib.get_transformed_boxes("mobs:zombie", move, target:get_rotation())
 
@@ -233,7 +213,7 @@ local weapon_box = hitboxes_lib.collisionbox_to_box({-0.2, -0.2, -0.2, 0.2, 0.2,
 
 local hits = hitboxes_lib.box_hit(hitboxes, {
     ref_pos = ref_pos,
-    hit_from_pos = hit_from_pos,
+    hit_from_relpos = hit_from_relpos,
     hit_from_dir = player:get_look_dir(),
     box = weapon_box,
     box_rot = player:get_rotation(),
@@ -277,20 +257,20 @@ Detect which hitboxes are hit using pre-computed hit_data. This is a pure detect
 **Parameters:**
 - `hit_data` (table): Complete hit data structure containing:
   - `ref_pos` (vector, **required**): Reference position - all coordinates are relative to this point
-  - `hit_from_pos` (vector, **required**): Position from where hit test originates (e.g., player eye position, projectile position)
+  - `hit_from_relpos` (vector, **required**): Position from where hit test originates (e.g., player eye position, projectile position), **relative to ref_pos**
   - `hit_from_dir` (vector, **required**): Direction of hit test (normalized vector)
   - `hitgroup_name` (string, **required**): Name of registered hitbox group to test against
-  - `hitbox_pos` (vector, **required**): Position of hitboxes entity
+  - `hitbox_relpos` (vector, **required**): Position of hitboxes entity, **relative to ref_pos**
   - `hitbox_rot` (rotation table or yaw, **required**): Rotation of hitboxes for transformation
   - `mode` (string, optional): Detection mode - `"raycast"` (default), `"sphere"`, or `"box"`
   - `range` (number, optional): Maximum detection range (default: 4.0)
   
   **For sphere mode:**
-  - `sphere_radius` (number, optional): Radius of sphere (default: 1.0). The sphere center is automatically derived from `hit_from_pos` in relative coordinates.
+  - `sphere_radius` (number, optional): Radius of sphere (default: 1.0). The sphere center is `hit_from_relpos` (relative coordinates).
   
   **For box mode:**
   - `box` (table, **required**): Box definition (AABB or 8 vertices) in local coordinates
-  - `box_rot` (rotation table or yaw, optional): Rotation of box (default: {0,0,0}). The box is automatically transformed and positioned at `hit_from_pos`.
+  - `box_rot` (rotation table or yaw, optional): Rotation of box (default: {0,0,0}). The box is automatically transformed and positioned at `hit_from_relpos`.
 
 **Returns:**
 - `table`: Array of hit results sorted by distance, or `nil` if no hits
@@ -302,16 +282,17 @@ Detect which hitboxes are hit using pre-computed hit_data. This is a pure detect
 3. Calculates relative positions for defender hitboxes
 4. Performs hit detection based on specified mode
 5. Returns sorted list of hits (closest first)
-6. Does NOT call on_hit callbacks or modify damage
+6. Does NOT process hits or modify damage - only detects and returns hit information
 
 **Example (raycast mode):**
 ```lua
+local ref_pos = player:get_pos()
 local hits = hitboxes_lib.detect_hits({
-    ref_pos = player:get_pos(),
-    hit_from_pos = vector.add(player:get_pos(), {x=0, y=player:get_properties().eye_height, z=0}),
+    ref_pos = ref_pos,
+    hit_from_relpos = {x=0, y=player:get_properties().eye_height, z=0},  -- relative to ref_pos
     hit_from_dir = player:get_look_dir(),
     hitgroup_name = "mobs:zombie",
-    hitbox_pos = target:get_pos(),
+    hitbox_relpos = vector.subtract(target:get_pos(), ref_pos),  -- relative to ref_pos
     hitbox_rot = target:get_rotation(),
     mode = "raycast",
     range = 5.0
@@ -325,12 +306,13 @@ end
 
 **Example (sphere mode):**
 ```lua
+local ref_pos = player:get_pos()
 local hits = hitboxes_lib.detect_hits({
-    ref_pos = player:get_pos(),
-    hit_from_pos = player:get_pos(),  -- Sphere center will be derived from this
+    ref_pos = ref_pos,
+    hit_from_relpos = {x=0, y=0, z=0},  -- Sphere center at ref_pos (relative coordinates)
     hit_from_dir = player:get_look_dir(),
     hitgroup_name = "mobs:zombie",
-    hitbox_pos = target:get_pos(),
+    hitbox_relpos = vector.subtract(target:get_pos(), ref_pos),  -- relative to ref_pos
     hitbox_rot = target:get_rotation(),
     mode = "sphere",
     sphere_radius = 2.0,
@@ -344,15 +326,16 @@ local hits = hitboxes_lib.detect_hits({
 local weapon_box = {x_min = 0.5, y_min = -0.2, z_min = -0.3, 
                     x_max = 1.5, y_max = 0.2, z_max = 0.3}
 
+local ref_pos = player:get_pos()
 local hits = hitboxes_lib.detect_hits({
-    ref_pos = player:get_pos(),
-    hit_from_pos = player:get_pos(),
+    ref_pos = ref_pos,
+    hit_from_relpos = {x=0, y=0, z=0},  -- Box positioned at ref_pos (relative coordinates)
     hit_from_dir = player:get_look_dir(),
     hitgroup_name = "mobs:zombie",
-    hitbox_pos = target:get_pos(),
+    hitbox_relpos = vector.subtract(target:get_pos(), ref_pos),  -- relative to ref_pos
     hitbox_rot = target:get_rotation(),
     mode = "box",
-    box = weapon_box,  -- Box will be positioned at hit_from_pos
+    box = weapon_box,  -- Box will be positioned at hit_from_relpos
     box_rot = player:get_rotation(),  -- Box will be rotated
     range = 3.0
 })
@@ -425,9 +408,7 @@ local weird_box = hitboxes_lib.collisionbox_to_box({0.5, 1.0, 0.3, -0.5, 0.0, -0
 hitboxes_lib.register_hitboxes("mobs:zombie", {
     full_body = {
         box = box,
-        on_hit = function(obj, hit_data)
-            -- Handle hit
-        end
+        priority = 5
     }
 })
 
@@ -508,7 +489,7 @@ Get all hitboxes for a group, transformed (rotated and positioned) to world coor
 - `rot` (vector or number): Rotation vector {x, y, z} (only y/yaw is used) or a single number for yaw in radians
 
 **Returns:**
-- Table of transformed boxes: `{box_name = {vertices = {...}, aabb = {...}, on_hit = function, priority = number}, ...}`
+- Table of transformed boxes: `{box_name = {vertices = {...}, aabb = {...}, priority = number}, ...}`
 - Each box contains 8 rotated and positioned points in world coordinates
 - Returns empty table `{}` if group has no registered hitboxes
 

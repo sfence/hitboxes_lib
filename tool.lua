@@ -74,7 +74,9 @@ core.register_tool("hitboxes_lib:hitbox_visualizer_tool", {
 	description = "Hitbox Visualizer Tool\n" ..
 	              "Left-click: Show hitboxes visually (attached, 30s)\n" ..
 	              "Right-click: Test all hit detection modes and print results\n" ..
-	              "  (raycast direct + detect_hits, box, and sphere)\n" ..
+	              "  - Raycast (direct + detect_hits)\n" ..
+	              "  - Raycast with ref_pos variants (attacker vs target)\n" ..
+	              "  - Box and sphere detection\n" ..
 	              "  Compares direct vs top-level API approach\n" ..
 	              "Shift+Left-click: Slow down target",
 	inventory_image = "hitboxes_lib_hitbox_tool.png",
@@ -127,20 +129,21 @@ core.register_tool("hitboxes_lib:hitbox_visualizer_tool", {
 			target_rot = target:get_rotation()
 		end
 		
-		-- Calculate relative position for hitboxes
-		local move = vector.subtract(entity_pos, ref_pos)
+		-- Calculate relative positions (all positions relative to ref_pos)
+		local entity_relpos = vector.subtract(entity_pos, ref_pos)
+		local hit_from_relpos = vector.subtract(hit_from_pos, ref_pos)
 		
 		-- Get transformed hitboxes at relative position
-		local hitboxes = hitboxes_lib.get_transformed_boxes(hitgroup_name, move, target_rot)
+		local hitboxes = hitboxes_lib.get_transformed_boxes(hitgroup_name, entity_relpos, target_rot)
 		
-		-- Prepare hit_data with new structure
+		-- Prepare hit_data with new structure (using relative positions)
 		local hit_data = {
 			ref_pos = ref_pos,
-			hit_from_pos = hit_from_pos,
+			hit_from_relpos = hit_from_relpos,  -- Now using relative position
 			hit_from_dir = hit_from_dir,
 		}
 		
-		-- Perform raycast (direct approach)
+		-- Perform raycast (direct approach with relative positions)
 		hit_data.range = 10
 		local hits = hitboxes_lib.raycast_hit(hitboxes, hit_data, 10)
 		--print(dump(hit_data))
@@ -148,20 +151,38 @@ core.register_tool("hitboxes_lib:hitbox_visualizer_tool", {
 		-- Perform raycast using detect_hits (top-level approach for comparison)
 		local hits_detect = hitboxes_lib.detect_hits({
 			ref_pos = ref_pos,
-			hit_from_pos = hit_from_pos,
+			hit_from_relpos = hit_from_relpos,  -- Using relative position
 			hit_from_dir = hit_from_dir,
 			hitgroup_name = hitgroup_name,
-			hitbox_pos = entity_pos,
+			hitbox_relpos = entity_relpos,      -- Using relative position
 			hitbox_rot = target_rot,
 			mode = "raycast",
 			range = 10
 		})
 		
+		-- Variant: raycast with ref_pos at target (entity) position
+		-- This shows how different ref_pos choice affects the calculation
+		local ref_pos_target = entity_pos
+		local entity_relpos_target = vector.new(0, 0, 0)  -- Entity is at ref_pos, so relative position is (0,0,0)
+		local hit_from_relpos_target = vector.subtract(hit_from_pos, ref_pos_target)
+		
+		-- Get transformed hitboxes for target-based ref_pos
+		local hitboxes_target = hitboxes_lib.get_transformed_boxes(hitgroup_name, entity_relpos_target, target_rot)
+		
+		-- Perform raycast with target as ref_pos
+		local hit_data_target = {
+			ref_pos = ref_pos_target,
+			hit_from_relpos = hit_from_relpos_target,
+			hit_from_dir = hit_from_dir,
+			range = 10,
+		}
+		local hits_target_ref = hitboxes_lib.raycast_hit(hitboxes_target, hit_data_target, 10)
+		
 		-- Prepare hit_data for box test (box in local coordinates)
 		local _box_hit_local = hitboxes_lib.collisionbox_to_box({-0.1, -0.1, -0.1, 0.1, 0.1, 0.1})
 		local hit_data_box = {
 			ref_pos = ref_pos,
-			hit_from_pos = hit_from_pos,
+			hit_from_relpos = hit_from_relpos,  -- Using relative position
 			hit_from_dir = hit_from_dir,
 			box = _box_hit_local,
 			box_rot = vector.new(0, user:get_look_horizontal(), 0),
@@ -173,33 +194,46 @@ core.register_tool("hitboxes_lib:hitbox_visualizer_tool", {
 		-- Perform sphere hit test (radius 0.1)
 		local hit_data_sphere = {
 			ref_pos = ref_pos,
-			hit_from_pos = hit_from_pos,
+			hit_from_relpos = hit_from_relpos,  -- Using relative position
 			hit_from_dir = hit_from_dir,
 			sphere_radius = 0.1,
 			range = 10,
 		}
 
 		local sphere_hits = hitboxes_lib.sphere_hit(hitboxes, hit_data_sphere)
-		print(dump(hit_data_sphere))
+		--print(dump(hit_data_sphere))
 
 		-- Print hit information to terminal
 		print("========================================")
 		print(string.format("[Hitbox Visualizer] Hit detection for '%s'", hitgroup_name))
-		print(string.format("  Entity position: (%.2f, %.2f, %.2f)", entity_pos.x, entity_pos.y, entity_pos.z))
+		print(string.format("  Entity position (absolute): (%.2f, %.2f, %.2f)", entity_pos.x, entity_pos.y, entity_pos.z))
 		print(string.format("  Reference position: (%.2f, %.2f, %.2f)", ref_pos.x, ref_pos.y, ref_pos.z))
-		print(string.format("  Hit from position: (%.2f, %.2f, %.2f)", hit_from_pos.x, hit_from_pos.y, hit_from_pos.z))
+		print(string.format("  Hit from position (absolute): (%.2f, %.2f, %.2f)", hit_from_pos.x, hit_from_pos.y, hit_from_pos.z))
+		print(string.format("  Entity position (relative): (%.2f, %.2f, %.2f)", entity_relpos.x, entity_relpos.y, entity_relpos.z))
+		print(string.format("  Hit from position (relative): (%.2f, %.2f, %.2f)", hit_from_relpos.x, hit_from_relpos.y, hit_from_relpos.z))
 		print(string.format("  Hit from direction: (%.2f, %.2f, %.2f)", hit_from_dir.x, hit_from_dir.y, hit_from_dir.z))
-		print(string.format("  Relative move: (%.2f, %.2f, %.2f)", move.x, move.y, move.z))
 		
 		print("========================================")
-		print("Raycast Hits (Direct approach - raycast_hit):")
+		print("Raycast Hits (ref_pos = attacker):")
+		print(string.format("  Using ref_pos at attacker: (%.2f, %.2f, %.2f)", ref_pos.x, ref_pos.y, ref_pos.z))
+		print("----------------------------------------")
+		print("  Direct approach (raycast_hit):")
 		print_hits(hits)
-		print("========================================")
-		print("Raycast Hits (Top-level approach - detect_hits):")
+		print("----------------------------------------")
+		print("  Top-level approach (detect_hits):")
 		print_hits(hits_detect)
-		print("========================================")
-		print("Comparison of Raycast approaches:")
+		print("----------------------------------------")
+		print("  Comparison:")
 		compare_hits(hits, hits_detect, "Direct (raycast_hit)", "Top-level (detect_hits)")
+		print("========================================")
+		print("Raycast Hits (ref_pos = target):")
+		print(string.format("  Using ref_pos at target: (%.2f, %.2f, %.2f)", ref_pos_target.x, ref_pos_target.y, ref_pos_target.z))
+		print(string.format("  Entity relpos: (%.2f, %.2f, %.2f)", entity_relpos_target.x, entity_relpos_target.y, entity_relpos_target.z))
+		print(string.format("  Hit from relpos: (%.2f, %.2f, %.2f)", hit_from_relpos_target.x, hit_from_relpos_target.y, hit_from_relpos_target.z))
+		print_hits(hits_target_ref)
+		print("----------------------------------------")
+		print("  Comparison with attacker-based ref_pos:")
+		compare_hits(hits, hits_target_ref, "ref_pos=attacker", "ref_pos=target")
 		print("========================================")
 		print("Box Hits:")
 		print_hits(box_hits)
